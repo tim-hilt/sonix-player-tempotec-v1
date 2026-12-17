@@ -187,6 +187,14 @@ bool playlist_path_at(int index, char *out, size_t out_size) {
 	snprintf(out, out_size, "%s", queued_paths[index]);
 	return true;
 }
+bool playlist_current_path(char *out, size_t out_size) {
+	return playlist_path_at(queued_start_idx, out, out_size);
+}
+bool playlist_insert_next(const char *path) {
+	(void)path;
+	return true;
+}
+void device_state_queue_changed(void) {}
 bool playlist_peek_auto(char *out, size_t size) {
 	(void)out;
 	(void)size;
@@ -373,6 +381,20 @@ bool subsonicstream_queue(const subsonic_entry_t *tracks, int count, int start, 
 bool subsonicstream_prepare(char *path, size_t path_size) {
 	(void)path;
 	(void)path_size;
+	return false;
+}
+bool subsonicstream_queue_active(const char *current) {
+	(void)current;
+	return false;
+}
+bool subsonicstream_append(const char *current, const subsonic_entry_t *track, char *path, size_t path_size,
+						   char *error, size_t error_size) {
+	(void)current;
+	(void)track;
+	(void)path;
+	(void)path_size;
+	(void)error;
+	(void)error_size;
 	return false;
 }
 void subsonicstream_prefetch(const char *path) { (void)path; }

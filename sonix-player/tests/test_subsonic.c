@@ -652,7 +652,38 @@ static void test_leases(void) {
 	subsonicstream_cancel();
 	assert(!subsonicstream_take_error(error, sizeof(error)));
 
+	// "Add to queue": only onto the queue that is playing, under its quality,
+	// with an ID that resolves like the page's own.
+	subsonic_entry_t extra = {.kind = SUBSONIC_TRACK, .id = "blob-c", .title = "Third", .suffix = "dsf", .duration = 90};
+	char added[96];
+	assert(subsonicstream_queue(tracks, 2, 0, paths, pointers, &count, &selected, error, sizeof(error)));
+	assert(subsonicstream_queue_active(paths[0]) && !subsonicstream_queue_active("/local/song.flac"));
+	assert(!subsonicstream_append("/local/song.flac", &extra, added, sizeof(added), error, sizeof(error)));
+	assert(strcmp(error, "subsonic_queue_not_playing") == 0);
+	subsonic_set_quality((subsonic_quality_t){SUBSONIC_FORMAT_RAW, 256}); // the queue keeps MP3
+	assert(subsonicstream_append(paths[1], &extra, added, sizeof(added), error, sizeof(error)));
+	assert(subsonicstream_owns(added) && strstr(added, ".mp3") && strcmp(added, paths[1]) != 0);
+	assert(subsonicstream_metadata(added, &metadata) && strcmp(metadata.title, "Third") == 0);
+	assert(subsonicstream_prepare(added, sizeof(added)));
+	first = subsonicstream_acquire(added, &duration, NULL);
+	assert(first && duration == 90);
+	subsonicstream_release(first);
+	subsonicstream_cancel();
+	subsonic_set_quality((subsonic_quality_t){SUBSONIC_FORMAT_MP3, 256});
+	assert(subsonicstream_queue(tracks, 2, 0, paths, pointers, &count, &selected, error, sizeof(error)));
+	assert(!subsonicstream_queue_active(added)); // a new queue retires the old IDs
+	for (int i = count; i < SUBSONIC_QUEUE_MAX; i++) {
+		assert(subsonicstream_append(paths[0], &extra, added, sizeof(added), error, sizeof(error)));
+	}
+	assert(!subsonicstream_append(paths[0], &extra, added, sizeof(added), error, sizeof(error)));
+	assert(strcmp(error, "subsonic_queue_full") == 0);
+	subsonicstream_cancel();
+
 	subsonic_set_quality((subsonic_quality_t){SUBSONIC_FORMAT_RAW, 256});
+	assert(subsonicstream_queue(tracks, 2, 0, paths, pointers, &count, &selected, error, sizeof(error)));
+	assert(!subsonicstream_append(paths[0], &extra, added, sizeof(added), error, sizeof(error)));
+	assert(strcmp(error, "subsonic_raw_unsupported") == 0); // dsf under a raw queue
+	subsonicstream_cancel();
 	strcpy(tracks[1].suffix, "dsf");
 	assert(!subsonicstream_queue(tracks, 2, 1, paths, pointers, &count, &selected, error, sizeof(error)));
 	assert(strcmp(error, "subsonic_raw_unsupported") == 0);

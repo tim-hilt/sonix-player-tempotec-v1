@@ -135,6 +135,52 @@ bool subsonicstream_queue(const subsonic_entry_t *tracks, int count, int start, 
 	return n > 0;
 }
 
+bool subsonicstream_queue_active(const char *current) {
+	pthread_mutex_lock(&lock);
+	bool active = queue && index_of(current) >= 0;
+	pthread_mutex_unlock(&lock);
+	return active;
+}
+
+bool subsonicstream_append(const char *current, const subsonic_entry_t *track, char *path, size_t path_size,
+						   char *error, size_t size) {
+	if (error && size) {
+		error[0] = '\0';
+	}
+	if (!track || !path || path_size < 96 || track->kind != SUBSONIC_TRACK) {
+		return false;
+	}
+	const char *reason = NULL;
+	pthread_mutex_lock(&lock);
+	if (!queue || index_of(current) < 0) {
+		reason = "subsonic_queue_not_playing";
+	} else if (!extension(track, queue_quality)) {
+		// Judged by the quality the queue was built with, not today's setting:
+		// every entry in one queue is fetched the same way.
+		reason = "subsonic_raw_unsupported";
+	} else if (queue_count >= SUBSONIC_QUEUE_MAX) {
+		reason = "subsonic_queue_full";
+	} else {
+		// Existing IDs stay valid: they are indices into this array, and an
+		// append only adds one past the end. Every reader holds `lock`.
+		subsonic_entry_t *grown = realloc(queue, (size_t)(queue_count + 1) * sizeof(*queue));
+		if (!grown) {
+			reason = "subsonic_out_of_memory";
+		} else {
+			queue = grown;
+			queue[queue_count] = *track;
+			snprintf(path, path_size, "subsonic://%u/%d.%s", queue_generation, queue_count,
+					 extension(track, queue_quality));
+			queue_count++;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	if (reason && error && size) {
+		snprintf(error, size, "%s", reason);
+	}
+	return !reason;
+}
+
 static int choose_slot(const char *path, bool prefetch) {
 	int index = index_of(path);
 	if (index < 0) {

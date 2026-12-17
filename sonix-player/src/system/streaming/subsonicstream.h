@@ -16,6 +16,18 @@ bool subsonicstream_queue(const subsonic_entry_t *tracks, int count, int start,
 						 char paths[][96], const char **pointers, int *queued, int *selected,
 						 char *error, size_t error_size);
 
+// "Add to queue" for the queue that is playing. A Subsonic track can only join
+// a queue the bridge already serves: `current` is the playlist's current path,
+// and it must be one of this queue's IDs (same account, same generation). The
+// track is appended to the bridge under that queue's quality and its new ID is
+// written to `path`, ready for playlist_insert_next(). Local and other
+// services' queues are not mixed with ephemeral Subsonic IDs, which would stop
+// those queues from being saved. At most SUBSONIC_QUEUE_MAX tracks.
+#define SUBSONIC_QUEUE_MAX 500
+bool subsonicstream_queue_active(const char *current);
+bool subsonicstream_append(const char *current, const subsonic_entry_t *track, char *path, size_t path_size,
+						   char *error, size_t error_size);
+
 // GUI thread, registered as a device_state prepare callback. Starts/promotes
 // a producer without waiting. Paths from other services cancel our fetches.
 bool subsonicstream_prepare(char *path, size_t path_size);

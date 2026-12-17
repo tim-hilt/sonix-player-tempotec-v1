@@ -8,6 +8,7 @@
 4. Enter the server base URL, username and password. For example, `https://music.example.com` or `http://192.168.1.20:4747`. A reverse-proxy prefix such as `/gonic` is supported; a pasted trailing `/rest/` is normalized. Use an IPv4 address or DNS name, not a literal IPv6 URL.
 5. Choose **Connect / save**. Saving an account stops existing Subsonic playback and invalidates its old browser/queue IDs; select a track again after reconnecting. A worker checks `ping.view`; the UI never waits in a socket call. **Test connection**, under it, pings the saved account again later. No Qobuz/Tidal/Podcast application key is required.
 6. Pick a way in, then select a track. Tracks from the **current page** become the queue (up to 200); use Previous/Next page for anything longer.
+7. While a Subsonic queue is playing, long-press any track — on any page, album or playlist — and choose **Add to queue**. It plays after the current track, and further additions line up behind it, as in the local library. The track is fetched in the quality the playing queue was started with. The option only appears while the current track is from Subsonic: Subsonic tracks are not mixed into local or other services' queues, which would stop those from being saved. A queue holds at most 500 tracks.
 
 ### Browsing
 

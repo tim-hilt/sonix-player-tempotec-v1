@@ -457,8 +457,8 @@ static void page_cb(lv_event_t *e) {
 }
 
 // A long press on a track, or on any row of a page that holds tracks, offers
-// the two things a tap cannot: save this one, or save the rest of the page.
-// Nothing else on this list is long-pressable, so a press on a folder or an
+// the things a tap cannot: queue this one after the track playing, save this
+// one, or save the rest of the page. Nothing else on this list is long-pressable, so a press on a folder or an
 // artist does nothing at all.
 static int menu_index;
 
@@ -477,6 +477,29 @@ static void menu_download_page(void *user) {
 	subsonicdlpage_download(shown, shown_count, menu_index, true);
 }
 
+// "Add to queue": the track goes in after the one playing, and a second one
+// after that, exactly as in the library -- see playlist_insert_next(). Only a
+// Subsonic queue takes it; the menu does not offer it otherwise.
+static void menu_queue_track(void *user) {
+	(void)user;
+	if (menu_index < 0 || menu_index >= shown_count) {
+		return;
+	}
+	char current[512], path[96], error[192] = "";
+	if (!playlist_current_path(current, sizeof(current)) ||
+		!subsonicstream_append(current, &shown[menu_index], path, sizeof(path), error, sizeof(error))) {
+		toast_error(error[0] ? error : "subsonic_queue_not_playing");
+		return;
+	}
+	if (!playlist_insert_next(path)) {
+		// The bridge keeps an entry nobody refers to; it goes with the queue.
+		toast_error("subsonic_out_of_memory");
+		return;
+	}
+	device_state_queue_changed();
+	toast_success("added_to_the_queue");
+}
+
 static void row_long_pressed_cb(lv_event_t *e) {
 	if (busy || switcher_back_drag_active() || player_sheet_drag_active()) {
 		return;
@@ -492,15 +515,17 @@ static void row_long_pressed_cb(lv_event_t *e) {
 	if (indev) {
 		lv_indev_wait_release(indev);
 	}
-	static const char *const labels[] = {"subsonic_download_track", "subsonic_download_page", "subsonic_downloads"};
-	popover_item_t items[] = {
-		{.label = labels[0], .action = menu_download_track},
-		{.label = labels[1], .action = menu_download_page},
-		{.label = labels[2], .action = menu_open_downloads},
-	};
-	int count = 2;
+	popover_item_t items[4];
+	int count = 0;
+	char current[512];
+	if (playlist_current_path(current, sizeof(current)) && subsonicstream_queue_active(current)) {
+		items[count++] = (popover_item_t){.label = "add_to_queue", .action = menu_queue_track};
+	}
+	items[count++] = (popover_item_t){.label = "subsonic_download_track", .action = menu_download_track};
+	items[count++] = (popover_item_t){.label = "subsonic_download_page", .action = menu_download_page};
 	if (!subsonicdl_busy()) {
-		count = 3; // a second job is not offered while one is running
+		// a second job is not offered while one is running
+		items[count++] = (popover_item_t){.label = "subsonic_downloads", .action = menu_open_downloads};
 	}
 	popover_show(lv_event_get_current_target(e), items, count);
 }
