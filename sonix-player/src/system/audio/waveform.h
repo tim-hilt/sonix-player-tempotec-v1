@@ -37,6 +37,15 @@
 
 #define WAVEFORM_BARS 48
 
+// The same shape at the finest resolution the TempoTec V1 can show: its panel
+// is 240 pixels wide, so 240 columns is one per pixel across the whole screen
+// and at least one per pixel across any progress bar on it. A whole multiple
+// of WAVEFORM_BARS, so both come out of the one pass over the file and every
+// bar is exactly the columns under it. For drawing a filled outline (the
+// waveform seek bar), not separate bars, which is why the argument above
+// against many columns does not apply to it.
+#define WAVEFORM_DETAIL 240
+
 // Where waveform.dat lives -- normally .local on the card. Call once at
 // startup, before anything asks for a waveform. A directory that cannot be
 // written to leaves the cache off: everything still works, it is just computed
@@ -54,6 +63,11 @@ void waveform_start(void);
 // `out` is WAVEFORM_BARS bytes. Safe to call from the interface thread; it does
 // no file work of its own once the cache has been read.
 bool waveform_get(const char *path, uint8_t *out);
+
+// The same, at WAVEFORM_DETAIL columns: `out` is WAVEFORM_DETAIL bytes. Asks
+// for the same track and is answered by the same work -- the two are worked
+// out and kept together.
+bool waveform_get_detail(const char *path, uint8_t *out);
 
 // Whether the worker is busy on `path` right now, so the page can say "working
 // on it" rather than "there is nothing here".

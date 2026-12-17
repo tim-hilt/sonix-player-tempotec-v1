@@ -5411,3 +5411,50 @@ already known to run, not from a fresh host-to-ear measurement. Please confirm
 on a V1 that Low latency now plays without freezing at 48 kHz and a higher rate,
 and report the audible delay versus the standard profile so the floor can be
 tightened further if the hardware allows it.
+
+## Waveform seek bar
+
+The Waveform layout turned the progress bar into the shape of the track, but
+only there: every other arrangement kept a plain bar. **Settings → Music →
+Display options → Waveform seek bar** (`screen/player_seek_waveform`, off by
+default) draws the shape in the bar of Standard, Studio, Immersive, Poster,
+Vinyl and Sticker as well, the way CompásOS's Vinyl Waveform layout does.
+
+Nothing is moved or resized. `seek_wave_draw_cb()` in `player.c` is a
+pre-process `LV_EVENT_DRAW_MAIN` handler on the existing slider: when the
+playing file's shape is known it draws it as one filled outline and a playhead
+from the slider's own value and colours (`src/gui/nowplaying/seekwave.c`) and
+stops the event, so the slider's track, indicator and knob are not drawn.
+Without a shape -- a stream, or a file the worker has not reached yet -- it
+does nothing and the ordinary bar is drawn. The slider still takes every press
+and drag, the A-B ticks stand over it as before, and the outline reaches only
+into the room the knob already took above and below the track (at most
+`SEEKWAVE_SPILL_MAX`), so no deck needed new spacing.
+
+The outline is drawn at the finest resolution the V1's panel has:
+
+- **Across, one column per pixel.** `waveform.c` now works out each track at
+  `WAVEFORM_DETAIL` = 240 columns (the V1 panel's width) as well as the 48 bars
+  the Waveform layout draws, in the same pass: it accumulates power per 1/240th
+  of the track and sums runs of five for each bar, so the bars are exactly what
+  they were. `seekwave_resample()` maps the 240 columns onto the bar's pixels by
+  area (216 on the V1), so every pixel is the loudness of exactly the stretch
+  of track under it.
+- **Up and down, sub-pixel.** Heights are worked out in 1/256ths of a pixel and
+  the top and bottom pixel of each column is drawn at the coverage it has
+  (`seekwave_render()`), so the outline is not limited to the nine whole-pixel
+  heights an 18 px box would allow. A silent stretch is a crisp 2 px line.
+- **Cheap per frame.** The outline is rendered once into an 8-bit coverage mask
+  (an `A8` image) and only again when the shape or the bar's size changes. A
+  frame is that mask blitted twice, clipped either side of the playhead, in the
+  played and unplayed colours, plus the playhead line.
+
+The cache record grows from 56 to 296 bytes (key, 48 bars, 240 columns), so a
+card's `waveform.dat` of six thousand tracks is about 1.7 MB; `WAVE_VERSION` is
+4, and an older file is started afresh, so every track is worked out once more
+in the background. The progress poll asks for the shape with
+`waveform_get_detail()` (`seek_wave_refresh()`) and repaints the bar when it
+arrives. Waveform keeps its own, larger drawing and Album Art Max keeps its
+band, so neither takes the setting. `make -C sonix-player/tests seekwave`
+checks the resampling, the anti-aliased outline and the playhead mapping, and
+renders the replaced slider on LVGL's software renderer.

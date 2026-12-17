@@ -20,6 +20,7 @@
 #include "src/gui/nowplaying/lyricsearch.h"
 #include "src/gui/nowplaying/playbutton.h"
 #include "src/gui/nowplaying/playerdeck.h"
+#include "src/gui/nowplaying/seekwave.h"
 #include "src/gui/nowplaying/stickerlayout.h"
 #include "src/gui/nowplaying/vinylayout.h"
 #include "src/gui/nowplaying/waveformoverlay.h"
@@ -514,6 +515,17 @@ static bool cover_tint;
 // switched on. What the disc is made of is playbutton.c's business; this only
 // says which look is up and repaints when anything it depends on moves.
 static bool play_legacy;
+
+// Whether the progress bar is drawn as the shape of the track in the
+// arrangements that keep an ordinary bar (Music > Display options, "Waveform
+// seek bar"), off unless it was switched on. The slider is not moved or
+// resized: only its picture changes (see seekwave.h and seek_wave_draw_cb()).
+// Waveform draws its own, larger shape, and Album Art Max's band is a design of
+// its own, so neither takes this.
+static bool seek_wave;
+static uint8_t seek_detail[WAVEFORM_DETAIL];
+static bool seek_have;		// the shape of the playing file is known and up
+static seekwave_t seek_shape; // its outline, rendered at the bar's size
 
 static lv_obj_t *song_info_obj; // the entire info row, removed from flex for Waveform
 static lv_obj_t *song_text_obj; // the title and artist, wherever they live now
@@ -5160,6 +5172,91 @@ static void wave_refresh(const char *path, double position) {
 	wave_paint(px);
 }
 
+// Whether the arrangement in force draws its progress bar as the shape of the
+// track when the setting asks for it: every one with an ordinary horizontal
+// bar. Waveform has its own, bigger shape; Album Art Max's band is its own
+// design and can stand on its side; a station has no bar at all.
+static bool seek_wave_layout(void) {
+	return seek_wave && progress_slider && !layout_wave_now && !layout_aam_now && !live_mode &&
+		   lv_obj_get_parent(progress_slider) != wave_box;
+}
+
+// Draws the slider as the shape of the track, in place of the track, the
+// played stretch and the knob. A pre-process handler, so it runs before the
+// slider's own drawing and can stop it; without a shape to draw it stops
+// nothing and the ordinary bar is drawn -- a stream, or a file whose shape is
+// still being worked out.
+//
+// The colours are the slider's own, read from its styles: whatever
+// paint_progress_tint() decided for the played part and the rest (the theme,
+// the sleeve with the cover tint on, Sticker's neon) is what the outline wears,
+// so there is one place that decides it.
+static void seek_wave_draw_cb(lv_event_t *e) {
+	if (!seek_have || !seek_wave_layout()) {
+		return;
+	}
+	lv_obj_t *s = lv_event_get_current_target(e);
+	lv_layer_t *layer = lv_event_get_layer(e);
+	if (!s || !layer) {
+		return;
+	}
+
+	// The same stretch LVGL maps a press onto, so the playhead is where the
+	// finger is.
+	lv_area_t track;
+	lv_obj_get_coords(s, &track);
+	track.x1 += lv_obj_get_style_pad_left(s, LV_PART_MAIN);
+	track.x2 -= lv_obj_get_style_pad_right(s, LV_PART_MAIN);
+	if (lv_area_get_width(&track) < WAVEFORM_BARS / 2 || lv_area_get_height(&track) < 2) {
+		return;
+	}
+
+	// Into the room the knob grows into, and no further: it is already part of
+	// the slider's drawn area, so the deck's spacing holds.
+	lv_area_t box;
+	seekwave_box(&track, (int)lv_obj_get_style_pad_top(s, LV_PART_KNOB), &box);
+
+	// One column per pixel of the box; rendered again only when the shape or
+	// the size has changed, so most frames are two blits and a line. Without
+	// memory for it, the ordinary bar.
+	if (!seekwave_prepare(&seek_shape, seek_detail, WAVEFORM_DETAIL, lv_area_get_width(&box),
+						  lv_area_get_height(&box))) {
+		return;
+	}
+
+	int32_t x = seekwave_progress_x(&track, lv_slider_get_value(s), lv_slider_get_min_value(s),
+									 lv_slider_get_max_value(s));
+	lv_color_t played = lv_obj_get_style_bg_color(s, LV_PART_INDICATOR);
+	lv_color_t rest = lv_obj_get_style_bg_color(s, LV_PART_MAIN);
+	// The bar's unplayed stretch is a faint band; as the thin, quiet parts of
+	// an outline the same strength all but disappears, so it is given a
+	// little more.
+	lv_opa_t rest_opa = lv_obj_get_style_bg_opa(s, LV_PART_MAIN);
+	if (rest_opa < LV_OPA_50) rest_opa = LV_OPA_50;
+
+	seekwave_draw(layer, &seek_shape, &box, x, played, rest, rest_opa);
+	lv_event_stop_processing(e);
+}
+
+// Asks for the playing file's shape while the bar is to be drawn as one, and
+// repaints the bar when the answer changes. Called from the progress poll; the
+// playhead itself moves with the slider's value, which repaints on its own.
+static void seek_wave_refresh(const device_state_t *state) {
+	bool want = seek_wave_layout() && cover_shown_path[0] && playing_local_file(state);
+	uint8_t detail[WAVEFORM_DETAIL];
+	bool have = want && waveform_get_detail(cover_shown_path, detail);
+	if (have == seek_have && (!have || memcmp(detail, seek_detail, sizeof(detail)) == 0)) {
+		return;
+	}
+	seek_have = have;
+	if (have) {
+		memcpy(seek_detail, detail, sizeof(detail));
+	}
+	if (progress_slider) {
+		lv_obj_invalidate(progress_slider);
+	}
+}
+
 // The size the sleeve is asked for in the arrangement in force (see
 // reload_cover()).
 static void cover_request_size(int *w, int *h) {
@@ -6599,6 +6696,7 @@ static void update_progress(void) {
 		aam_scrub_apply(aam_scrub_touch || device_state_scrub_active(NULL));
 	}
 	wave_refresh(cover_shown_path, state.progress_current_secs);
+	seek_wave_refresh(&state);
 	lyrics_request(&state);
 	lyrics_follow(state.progress_current_secs);
 	apply_playback_status(state.status);
@@ -7455,6 +7553,25 @@ void player_legacy_play_set(bool enabled) {
 	// One button, repainted where it stands: the page is not laid out again and
 	// the colours it needs are the ones already worked out for the sleeve.
 	paint_play_button();
+}
+
+bool player_seek_waveform_get(void) { return seek_wave; }
+
+void player_seek_waveform_set(bool enabled) {
+	if (enabled == seek_wave) {
+		return;
+	}
+	seek_wave = enabled;
+	config_set_bool("screen", "player_seek_waveform", enabled);
+	config_save();
+
+	// Nothing is laid out again: the slider keeps its place and only its
+	// picture changes. Off, it is the ordinary bar on the next frame; on, the
+	// shape is asked for on the next poll and the bar stays until it is known.
+	seek_have = false;
+	if (progress_slider) {
+		lv_obj_invalidate(progress_slider);
+	}
 }
 
 void player_output_unplugged(const char *what) {
@@ -8872,6 +8989,9 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_style_shadow_offset_y(progress_slider, 1, LV_PART_KNOB);
 
 	lv_obj_add_event_cb(progress_slider, progress_slider_event_cb, LV_EVENT_ALL, NULL);
+	// Before the slider's own drawing, so it can take its place (see
+	// seek_wave_draw_cb()).
+	lv_obj_add_event_cb(progress_slider, seek_wave_draw_cb, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
 
 	// The A-B loop points on the bar. Neither half is clickable and neither
 	// has an event, so a finger over a tick still reaches the slider under
@@ -9484,6 +9604,7 @@ void player_init(gui_config_t *cfg) {
 		? (player_art_shape_t)saved_shape : PLAYER_ART_ROUNDED;
 	cover_tint = config_get_bool("screen", "player_cover_tint", false);
 	play_legacy = config_get_bool("screen", "player_legacy_play", false);
+	seek_wave = config_get_bool("screen", "player_seek_waveform", false);
 	paint_play_button(); // the button was built before the setting was read
 	aam_leftie = config_get_bool("screen", "player_aam_leftie", false);
 	show_recording_year = config_get_bool("screen", "player_recording_year", false);

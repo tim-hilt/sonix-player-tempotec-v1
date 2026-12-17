@@ -50,9 +50,10 @@
 
 // The file, and one entry in it.
 //
-// Fixed-size records and a linear scan: fifty-six bytes a track, so a card
-// holding six thousand of them makes this file about 330 kB and a lookup a
-// single read of it, once per track change. An index would be a second
+// Fixed-size records and a linear scan: 296 bytes a track (the key, the 48
+// bars and the 240 detail columns), so a card holding six thousand of them
+// makes this file about 1.7 MB and a lookup a single read of it, once per
+// track change and only when the small in-memory cache below misses. An index would be a second
 // structure to keep consistent for no useful gain.
 //
 // The key is a hash and not the path itself, which is what keeps the record
@@ -61,7 +62,7 @@
 // on showing the old shape. Sixty-four bits of FNV-1a over a few thousand rows
 // makes a collision vanishingly unlikely.
 #define WAVE_MAGIC 0x57584E53u // "SNXW"
-#define WAVE_VERSION 3		   // 3: the key covers size and mtime as well as the path
+#define WAVE_VERSION 4		   // 4: each record carries the detail columns as well as the bars
 #define WAVE_MAX_RECORDS 8000
 
 typedef struct {
@@ -71,9 +72,17 @@ typedef struct {
 	uint32_t bars; // so a build with a different column count does not read old rows as new ones
 } wave_header_t;
 
+// Both resolutions of one track, from the same pass over it (see build()).
+typedef struct {
+	uint8_t bars[WAVEFORM_BARS];
+	uint8_t detail[WAVEFORM_DETAIL];
+} wave_shape_t;
+
+_Static_assert(WAVEFORM_DETAIL % WAVEFORM_BARS == 0, "a bar must be a whole number of detail columns");
+
 typedef struct {
 	uint64_t key;
-	uint8_t bars[WAVEFORM_BARS];
+	wave_shape_t shape;
 } wave_record_t;
 
 static char cache_path[512];
@@ -88,8 +97,8 @@ static bool screen_on = true;
 // What the interface last asked for, what the worker is doing, and the answer.
 static char wanted[1024];	 // the track on screen
 static char computing[1024]; // what the worker picked up
-static char have_path[1024]; // what `have_bars` belongs to
-static uint8_t have_bars[WAVEFORM_BARS];
+static char have_path[1024]; // what `have_shape` belongs to
+static wave_shape_t have_shape;
 static bool have_answer;
 
 static long now_ms(void) {
@@ -132,8 +141,8 @@ static uint64_t path_key(const char *path) {
 // read the file again.
 //
 // A lookup is a linear scan of waveform.dat, and on a full card that is some
-// four hundred kilobytes off the same microSD the music is streaming from,
-// once per track change. Eight entries is four hundred and fifty bytes and
+// two megabytes off the same microSD the music is streaming from, once per
+// track change. Eight entries is under two and a half kilobytes and
 // covers what a listener actually does: skipping back a track, flicking
 // between two records, a queue that repeats. Playing an album straight through
 // is all new keys and misses every time -- this does not pretend otherwise.
@@ -141,31 +150,31 @@ static uint64_t path_key(const char *path) {
 
 typedef struct {
 	uint64_t key;
-	uint8_t bars[WAVEFORM_BARS];
+	wave_shape_t shape;
 	bool valid;
 } wave_hot_t;
 
 static wave_hot_t hot[WAVE_HOT_CACHE];
 static int hot_next; // where the next one goes: round and round, oldest first
 
-static bool hot_lookup(uint64_t key, uint8_t *out) {
+static bool hot_lookup(uint64_t key, wave_shape_t *out) {
 	for (int i = 0; i < WAVE_HOT_CACHE; i++) {
 		if (hot[i].valid && hot[i].key == key) {
-			memcpy(out, hot[i].bars, WAVEFORM_BARS);
+			*out = hot[i].shape;
 			return true;
 		}
 	}
 	return false;
 }
 
-static void hot_store(uint64_t key, const uint8_t *bars) {
+static void hot_store(uint64_t key, const wave_shape_t *shape) {
 	for (int i = 0; i < WAVE_HOT_CACHE; i++) {
 		if (hot[i].valid && hot[i].key == key) {
 			return; // already here, and the contents cannot have changed
 		}
 	}
 	hot[hot_next].key = key;
-	memcpy(hot[hot_next].bars, bars, WAVEFORM_BARS);
+	hot[hot_next].shape = *shape;
 	hot[hot_next].valid = true;
 	hot_next = (hot_next + 1) % WAVE_HOT_CACHE;
 }
@@ -173,7 +182,7 @@ static void hot_store(uint64_t key, const uint8_t *bars) {
 // Only the worker thread touches the two above, from one place each, so they
 // need no lock of their own.
 
-static bool cache_lookup(uint64_t key, uint8_t *out) {
+static bool cache_lookup(uint64_t key, wave_shape_t *out) {
 	char path[sizeof(cache_path)];
 	pthread_mutex_lock(&lock);
 	snprintf(path, sizeof(path), "%s", cache_path);
@@ -199,7 +208,7 @@ static bool cache_lookup(uint64_t key, uint8_t *out) {
 				break;
 			}
 			if (record.key == key) {
-				memcpy(out, record.bars, WAVEFORM_BARS);
+				*out = record.shape;
 				found = true;
 				break;
 			}
@@ -223,7 +232,7 @@ static bool cache_lookup(uint64_t key, uint8_t *out) {
 // more, in the background, at idle priority -- which is not a cost worth
 // writing a compactor for. It is truncated when that happens, so the rows past
 // the count really are gone rather than merely unreachable.
-static void cache_store(uint64_t key, const uint8_t *bars) {
+static void cache_store(uint64_t key, const wave_shape_t *shape) {
 	char path[sizeof(cache_path)];
 	pthread_mutex_lock(&lock);
 	snprintf(path, sizeof(path), "%s", cache_path);
@@ -254,7 +263,7 @@ static void cache_store(uint64_t key, const uint8_t *bars) {
 
 	wave_record_t record;
 	record.key = key;
-	memcpy(record.bars, bars, WAVEFORM_BARS);
+	record.shape = *shape;
 
 	long slot = (long)header.count;
 	if (fseek(f, (long)sizeof(header) + slot * (long)sizeof(record), SEEK_SET) == 0 &&
@@ -379,7 +388,39 @@ static void drop_close(wave_drop_t *d, double fraction) {
 	d->fd = -1;
 }
 
-static wave_build_t build(const char *path, uint8_t *bars) {
+// Mean power per slice to the bytes that are drawn, for `n` slices.
+//
+// Power to amplitude, then scaled against the loudest slice rather than
+// against full scale: a quiet recording drawn against 0 dBFS is a line, and
+// what a waveform is for is the shape of the track and not its level. Each
+// resolution is scaled against its own loudest slice, so the fine one reaches
+// the same ceiling the coarse one does.
+static void shape_levels(const uint64_t *power, const uint32_t *counted, int n, uint8_t *out) {
+	uint32_t level[WAVEFORM_DETAIL];
+	uint32_t loudest = 1;
+	for (int i = 0; i < n; i++) {
+		level[i] = counted[i] ? utils_isqrt64(power[i] / counted[i]) : 0;
+		if (level[i] > loudest) {
+			loudest = level[i];
+		}
+	}
+
+	for (int i = 0; i < n; i++) {
+		uint32_t norm = level[i] * WAVE_SCALE / loudest; // 0..WAVE_SCALE
+
+		// Halfway between the level and its square root, which is a curve of
+		// about 0.7. Mean power alone leaves a quiet verse at a tenth
+		// the height of the chorus and unreadable; the square root alone lifts
+		// it so far that the track has no dynamics left to look at.
+		uint32_t curved = (norm + utils_isqrt64((uint64_t)norm * WAVE_SCALE)) / 2;
+		if (curved > WAVE_SCALE) {
+			curved = WAVE_SCALE;
+		}
+		out[i] = (uint8_t)(curved * WAVE_CEILING / WAVE_SCALE);
+	}
+}
+
+static wave_build_t build(const char *path, wave_shape_t *shape) {
 	decode_format_t format = decode_detect_format(path);
 
 	// A plain WAV has no decoder of its own: audio.c plays one straight from
@@ -430,23 +471,27 @@ static wave_build_t build(const char *path, uint8_t *bars) {
 	// Sixty-four bits for the sum, because a slice of a long track holds more
 	// than four billion of these; thirty-two for the count, because a slice
 	// that held four billion samples would be a track eleven hours long.
-	uint64_t power[WAVEFORM_BARS];
-	uint32_t counted[WAVEFORM_BARS];
+	//
+	// Accumulated at the fine resolution, WAVEFORM_DETAIL slices; the bars are
+	// sums of whole runs of those afterwards, so one pass gives both and a bar
+	// is exactly the slices it covers.
+	uint64_t power[WAVEFORM_DETAIL];
+	uint32_t counted[WAVEFORM_DETAIL];
 	memset(power, 0, sizeof(power));
 	memset(counted, 0, sizeof(counted));
 
 	// Where the current column ends, rather than which column each frame is in.
 	//
-	// The obvious way to write this loop is `at * WAVEFORM_BARS / total` per
+	// The obvious way to write this loop is `at * WAVEFORM_DETAIL / total` per
 	// frame, and that is a 64-bit division for every sample of the track: some
 	// ten million of them on a four-minute album track, on a core that has no
-	// 64-bit divide and calls a library routine for each one. There are
-	// forty-eight columns, so there are forty-seven moments in the whole track
+	// 64-bit divide and calls a library routine for each one. There are a few
+	// hundred columns, so there are a few hundred moments in the whole track
 	// when the answer changes -- so the boundary is worked out at those moments
 	// and the rest of the time the loop only compares.
 	uint64_t done = 0;
 	int column = 0;
-	uint64_t next_edge = (total + WAVEFORM_BARS - 1) / WAVEFORM_BARS;
+	uint64_t next_edge = (total + WAVEFORM_DETAIL - 1) / WAVEFORM_DETAIL;
 
 	wave_build_t result = WAVE_BUILD_OK;
 	while (done < total) {
@@ -475,13 +520,13 @@ static wave_build_t build(const char *path, uint8_t *bars) {
 		uint32_t pos = 0;
 		while (pos < frames) {
 			uint64_t absolute = done + pos;
-			while (column + 1 < WAVEFORM_BARS && absolute >= next_edge) {
+			while (column + 1 < WAVEFORM_DETAIL && absolute >= next_edge) {
 				column++;
-				next_edge = ((uint64_t)(column + 1) * total + WAVEFORM_BARS - 1) / WAVEFORM_BARS;
+				next_edge = ((uint64_t)(column + 1) * total + WAVEFORM_DETAIL - 1) / WAVEFORM_DETAIL;
 			}
 
 			uint32_t take = frames - pos;
-			if (column + 1 < WAVEFORM_BARS) {
+			if (column + 1 < WAVEFORM_DETAIL) {
 				uint64_t until_edge = next_edge - absolute; // at least one: the loop above saw to it
 				if ((uint64_t)take > until_edge) {
 					take = (uint32_t)until_edge;
@@ -539,31 +584,22 @@ static wave_build_t build(const char *path, uint8_t *bars) {
 		return result;
 	}
 
-	// Power to amplitude, then scaled against the loudest column rather than
-	// against full scale: a quiet recording drawn against 0 dBFS is a line, and
-	// what a waveform is for is the shape of the track and not its level.
-	uint32_t level[WAVEFORM_BARS];
-	uint32_t loudest = 1;
-	for (int i = 0; i < WAVEFORM_BARS; i++) {
-		level[i] = counted[i] ? utils_isqrt64(power[i] / counted[i]) : 0;
-		if (level[i] > loudest) {
-			loudest = level[i];
+	shape_levels(power, counted, WAVEFORM_DETAIL, shape->detail);
+
+	// The bars: each the sum of the WAVEFORM_DETAIL / WAVEFORM_BARS slices it
+	// covers, which is the mean power over exactly its stretch of the track.
+	const int per_bar = WAVEFORM_DETAIL / WAVEFORM_BARS;
+	uint64_t bar_power[WAVEFORM_BARS];
+	uint32_t bar_counted[WAVEFORM_BARS];
+	for (int b = 0; b < WAVEFORM_BARS; b++) {
+		bar_power[b] = 0;
+		bar_counted[b] = 0;
+		for (int j = b * per_bar; j < (b + 1) * per_bar; j++) {
+			bar_power[b] += power[j];
+			bar_counted[b] += counted[j];
 		}
 	}
-
-	for (int i = 0; i < WAVEFORM_BARS; i++) {
-		uint32_t norm = level[i] * WAVE_SCALE / loudest; // 0..WAVE_SCALE
-
-		// Halfway between the level and its square root, which is a curve of
-		// about 0.7. Mean power alone leaves a quiet verse at a tenth
-		// the height of the chorus and unreadable; the square root alone lifts
-		// it so far that the track has no dynamics left to look at.
-		uint32_t curved = (norm + utils_isqrt64((uint64_t)norm * WAVE_SCALE)) / 2;
-		if (curved > WAVE_SCALE) {
-			curved = WAVE_SCALE;
-		}
-		bars[i] = (uint8_t)(curved * WAVE_CEILING / WAVE_SCALE);
-	}
+	shape_levels(bar_power, bar_counted, WAVEFORM_BARS, shape->bars);
 	return WAVE_BUILD_OK;
 }
 
@@ -586,22 +622,22 @@ static void *worker_main(void *arg) {
 		// hashes the path and asks the filesystem for the size and the date.
 		uint64_t key = path_key(path);
 
-		uint8_t bars[WAVEFORM_BARS];
+		wave_shape_t shape;
 		wave_build_t outcome;
-		if (hot_lookup(key, bars)) {
+		if (hot_lookup(key, &shape)) {
 			outcome = WAVE_BUILD_OK;
-		} else if (cache_lookup(key, bars)) {
+		} else if (cache_lookup(key, &shape)) {
 			outcome = WAVE_BUILD_OK;
-			hot_store(key, bars);
+			hot_store(key, &shape);
 			fprintf(stderr, "waveform: '%s' was already worked out\n", path);
 		} else if (!wait_for_quiet(path)) {
 			outcome = WAVE_BUILD_CANCELLED;
 		} else {
 			long began = now_ms();
-			outcome = build(path, bars);
+			outcome = build(path, &shape);
 			if (outcome == WAVE_BUILD_OK) {
-				cache_store(key, bars);
-				hot_store(key, bars);
+				cache_store(key, &shape);
+				hot_store(key, &shape);
 				fprintf(stderr, "waveform: '%s' worked out in %ld ms\n", path, now_ms() - began);
 			} else if (outcome == WAVE_BUILD_UNAVAILABLE) {
 				fprintf(stderr, "waveform: nothing to draw for '%s'\n", path);
@@ -617,10 +653,10 @@ static void *worker_main(void *arg) {
 			// with and asking it again would spin.
 			snprintf(have_path, sizeof(have_path), "%s", path);
 			if (outcome == WAVE_BUILD_OK) {
-				memcpy(have_bars, bars, WAVEFORM_BARS);
+				have_shape = shape;
 				have_answer = true;
 			} else {
-				memset(have_bars, 0, WAVEFORM_BARS);
+				memset(&have_shape, 0, sizeof(have_shape));
 				have_answer = false;
 			}
 		}
@@ -697,7 +733,9 @@ void waveform_start(void) {
 	}
 }
 
-bool waveform_get(const char *path, uint8_t *out) {
+// Both getters: asks for `path` and, when its shape is in, copies out the
+// detail columns or the bars.
+static bool shape_get(const char *path, uint8_t *out, bool detail) {
 	if (!path || !path[0] || !out) {
 		return false;
 	}
@@ -710,12 +748,20 @@ bool waveform_get(const char *path, uint8_t *out) {
 	}
 	bool ready = have_answer && strcmp(have_path, path) == 0;
 	if (ready) {
-		memcpy(out, have_bars, WAVEFORM_BARS);
+		if (detail) {
+			memcpy(out, have_shape.detail, WAVEFORM_DETAIL);
+		} else {
+			memcpy(out, have_shape.bars, WAVEFORM_BARS);
+		}
 	}
 	pthread_mutex_unlock(&lock);
 
 	return ready;
 }
+
+bool waveform_get(const char *path, uint8_t *out) { return shape_get(path, out, false); }
+
+bool waveform_get_detail(const char *path, uint8_t *out) { return shape_get(path, out, true); }
 
 bool waveform_pending(const char *path) {
 	if (!path || !path[0]) {

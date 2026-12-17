@@ -153,6 +153,15 @@ void player_cover_tint_set(bool enabled);
 bool player_legacy_play_get(void);
 void player_legacy_play_set(bool enabled);
 
+// Whether the progress bar is drawn as the shape of the track (a row of thin
+// loudness bars, the played part lit) in the arrangements that keep an
+// ordinary bar: Standard, Studio, Immersive, Poster, Vinyl and Sticker. Off by
+// default; the switch is in Music > Display options. Local files only -- a
+// stream keeps the plain bar -- and the bar keeps its size, place and touch
+// area, so nothing is laid out again when it changes.
+bool player_seek_waveform_get(void);
+void player_seek_waveform_set(bool enabled);
+
 // Where AAM's scrub bar stands: along the foot of the artwork (false, the
 // default) or up its left edge (true, the "Leftie" of the concept). It is
 // asked for in the same Display options page as the arrangement itself, and

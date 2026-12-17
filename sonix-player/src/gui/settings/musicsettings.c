@@ -1998,6 +1998,12 @@ static lv_obj_t *legacy_play_switch;
 
 static void legacy_play_cb(lv_event_t *e) { player_legacy_play_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED)); }
 
+static lv_obj_t *seek_waveform_switch;
+
+static void seek_waveform_cb(lv_event_t *e) {
+	player_seek_waveform_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
 // Replace the format line with the tagged year in custom player layouts.
 static void recording_year_cb(lv_event_t *e) {
 	player_recording_year_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -2725,6 +2731,13 @@ static void build_display_page(gui_config_t *cfg) {
 	settingsrow_toggle(container, "musicsettings_legacy_play", &legacy_play_switch, legacy_play_cb);
 	option_note(container, "musicsettings_legacy_play_note");
 	lv_obj_set_state(legacy_play_switch, LV_STATE_CHECKED, player_legacy_play_get());
+
+	// The progress bar drawn as the shape of the track, in every arrangement
+	// that keeps the ordinary bar. A look and nothing more, like the two above:
+	// the bar keeps its place and its touch area.
+	settingsrow_toggle(container, "musicsettings_seek_waveform", &seek_waveform_switch, seek_waveform_cb);
+	option_note(container, "musicsettings_seek_waveform_note");
+	lv_obj_set_state(seek_waveform_switch, LV_STATE_CHECKED, player_seek_waveform_get());
 
 	// Whether a start with a remembered track lands on the now-playing page
 	// rather than on the home screen. Read once, at startup (main.c).
