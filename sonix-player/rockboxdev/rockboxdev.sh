@@ -45,7 +45,10 @@ rockboxdevdir="$( $READLINK -f "$( dirname "${BASH_SOURCE[0]}" )" )"
 patch_dir="$rockboxdevdir/toolchain-patches"
 
 # Mirrors
-: "${GNU_MIRROR:=https://mirrors.kernel.org/gnu}"
+# GNU_MIRROR may list several mirrors, separated by spaces; each is tried in
+# turn, so one unreachable mirror (mirrors.kernel.org has timed out on CI)
+# does not stop the build.
+: "${GNU_MIRROR:=https://ftpmirror.gnu.org/gnu https://ftp.gnu.org/gnu https://mirrors.kernel.org/gnu}"
 : "${LINUX_MIRROR:=https://www.kernel.org/pub/linux}"
 
 # Required host tools
@@ -122,8 +125,9 @@ getfile_ex() {
             return
         fi
     done
+    rm -f "$out_file"
     echo "ROCKBOXDEV: couldn't download the file!"
-    exit
+    exit 1
 }
 
 getfile() {
@@ -141,19 +145,19 @@ gettool() {
             if version_lt "$version" "4.7"; then
                 srv_file="gcc-core-$version"
             fi
-            url="$GNU_MIRROR/gcc/gcc-$version"
+            url=""; for m in $GNU_MIRROR; do url="$url $m/gcc/gcc-$version"; done
             if ! version_lt "$version" "7.2"; then
                 ext="tar.xz"
             fi
             ;;
         binutils)
-            url="$GNU_MIRROR/binutils"
+            url=""; for m in $GNU_MIRROR; do url="$url $m/binutils"; done
             if ! version_lt "$version" "2.28.1"; then
                 ext="tar.xz"
             fi
             ;;
         glibc)
-            url="$GNU_MIRROR/glibc"
+            url=""; for m in $GNU_MIRROR; do url="$url $m/glibc"; done
             if ! version_lt "$version" "2.11"; then
                 ext="tar.xz"
             fi
